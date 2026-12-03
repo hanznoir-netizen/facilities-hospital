@@ -89,9 +89,9 @@ document.getElementById('loginForm').addEventListener('submit',async e=>{
 });
 async function logout(){await sb.auth.signOut();data=blank();showAuth('')}
 function uid(){return crypto.randomUUID()}
-async function uploadFile(file){const user=(await sb.auth.getUser()).data.user;if(!user)throw new Error('Sessão expirada. Entre novamente.');const safe=file.name.replace(/[^a-zA-Z0-9._-]/g,'_');const path=`${user.id}/${crypto.randomUUID()}-${safe}`;const r=await sb.storage.from('facilities-documents').upload(path,file,{upsert:false});if(r.error)throw r.error;return{id:path,name:file.name}}
+async function uploadFile(file){const {data,error}=await sb.functions.invoke('r2-files',{body:{action:'upload',name:file.name,contentType:file.type||'application/octet-stream'}});if(error)throw error;if(data?.error)throw new Error(data.error);const response=await fetch(data.url,{method:'PUT',headers:{'Content-Type':data.contentType},body:file});if(!response.ok)throw new Error('Falha no envio para R2 ('+response.status+').');return{id:'r2:'+data.path,name:file.name}}
 async function putFile(file){return uploadFile(file)}
-async function downloadAttachment(path){try{const r=await sb.storage.from('facilities-documents').createSignedUrl(path,300);if(r.error)throw r.error;window.open(r.data.signedUrl,'_blank','noopener')}catch(e){alert('Não foi possível abrir o anexo: '+(e.message||''))}}
+async function downloadAttachment(path){try{if(!String(path).startsWith('r2:')){const r=await sb.storage.from('facilities-documents').createSignedUrl(path,300);if(r.error)throw r.error;window.open(r.data.signedUrl,'_blank','noopener');return}const tab=window.open('about:blank','_blank');const {data,error}=await sb.functions.invoke('r2-files',{body:{action:'download',path:String(path).slice(3)}});if(error)throw error;if(data?.error)throw new Error(data.error);if(tab)tab.location.href=data.url;else window.location.href=data.url}catch(e){alert('Não foi possível abrir o anexo: '+(e.message||''))}}
 async function syncAll(){
   const {data:allS,error:se}=await sb.from('sectors').select('id,name,active');if(se)throw se;
   const sm=new Map((allS||[]).map(x=>[x.name,x.id]));const dateOrNull=v=>v||null;
