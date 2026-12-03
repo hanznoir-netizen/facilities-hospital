@@ -89,10 +89,36 @@ document.getElementById('loginForm').addEventListener('submit',async e=>{
 });
 async function logout(){await sb.auth.signOut();data=blank();showAuth('')}
 function uid(){return crypto.randomUUID()}
-async function uploadFile(file){const user=(await sb.auth.getUser()).data.user;if(!user)throw new Error('Sessão expirada. Entre novamente.');const safe=file.name.replace(/[^a-zA-Z0-9._-]/g,'_');const path=`${user.id}/${crypto.randomUUID()}-${safe}`;const r=await sb.storage.from('facilities-documents').upload(path,file,{upsert:false});if(r.error)throw r.error;return{id:path,name:file.name}}
+async function uploadFile(file){
+  const {data,error}=await sb.functions.invoke('r2-files',{body:{
+    action:'upload',
+    name:file.name,
+    contentType:file.type||'application/octet-stream'
+  }});
+  if(error)throw error;
+  const response=await fetch(data.url,{
+    method:'PUT',
+    headers:{'Content-Type':data.contentType},
+    body:file
+  });
+  if(!response.ok)throw new Error('Falha no envio para R2 ('+response.status+').');
+  return{id:data.path,name:file.name};
+}
 async function putFile(file){return uploadFile(file)}
-async function downloadAttachment(path){try{const r=await sb.storage.from('facilities-documents').createSignedUrl(path,300);if(r.error)throw r.error;window.open(r.data.signedUrl,'_blank','noopener')}catch(e){alert('Não foi possível abrir o anexo: '+(e.message||''))}}
-async function syncAll(){
+async function downloadAttachment(path){
+  const tab=window.open('about:blank','_blank');
+  try{
+    const {data,error}=await sb.functions.invoke('r2-files',{
+      body:{action:'download',path}
+    });
+    if(error)throw error;
+    if(tab)tab.location.href=data.url;
+    else window.location.href=data.url;
+  }catch(e){
+    if(tab)tab.close();
+    alert('Não foi possível abrir o anexo: '+(e.message||''));
+  }
+}async function syncAll(){
   const {data:allS,error:se}=await sb.from('sectors').select('id,name,active');if(se)throw se;
   const sm=new Map((allS||[]).map(x=>[x.name,x.id]));const dateOrNull=v=>v||null;
   const batches=[
@@ -106,12 +132,38 @@ async function syncAll(){
   for(const [table,rows] of batches){if(!rows.length)continue;const r=await sb.from(table).upsert(rows);if(r.error)throw r.error}
 }
 const originalHome=home;home=function(c){originalHome(c);const n=c.querySelector('.notice');if(n)n.textContent='Os registros são compartilhados com usuários autorizados e guardados no Supabase.'};
-const originalDocuments=documents;documents=function(c){originalDocuments(c);const n=c.querySelector('.notice');if(n)n.textContent='Os anexos ficam em um bucket privado do Supabase e só usuários autorizados podem acessá-los.'};
+const originalDocuments=documents;documents=function(c){originalDocuments(c);const n=c.querySelector('.notice');if(n)n.textContent='Os anexos ficam em um bucket privado do Cloudflare R2 e só usuários autorizados podem acessá-los.'};
 save=async function(){try{await syncAll();render()}catch(e){alert('Erro ao salvar no banco: '+(e.message||''))}};
 addSector=async function(){document.getElementById('modalTitle').textContent='Adicionar setor';document.getElementById('deleteBtn').classList.add('hide');document.getElementById('modalBody').innerHTML='<div class="field"><label for="newSectorName">Nome do setor</label><input id="newSectorName" name="newSectorName" type="text" maxlength="80" required></div><p class="tabs-note">O setor ficará disponível nas solicitações.</p>';const form=document.getElementById('modalForm');form.onsubmit=async e=>{e.preventDefault();const v=document.getElementById('newSectorName').value.trim();if(!v||data.sectors.some(s=>s.toLowerCase()===v.toLowerCase())){alert(v?'Esse setor já está cadastrado.':'Informe o nome do setor.');return}const button=form.querySelector('[type="submit"]');button.disabled=true;try{const r=await sb.from('sectors').insert({name:v}).select('*').single();if(r.error)throw r.error;data.sectorRows.push(r.data);data.sectors.push(r.data.name);data.sectors.sort((a,b)=>a.localeCompare(b,'pt-BR'));closeModal();render()}catch(err){alert('Não foi possível adicionar o setor: '+(err.message||''))}finally{button.disabled=false}};document.getElementById('modalBack').classList.add('show');document.getElementById('newSectorName').focus()};
 removeSector=async function(name){if(!confirm(`Remover “${name}” da lista de setores? Registros antigos serão preservados.`))return;const row=data.sectorRows.find(x=>x.name===name);if(!row)return;const r=await sb.from('sectors').update({active:false}).eq('id',row.id);if(r.error){alert('Não foi possível remover o setor.');return}row.active=false;data.sectors=data.sectors.filter(x=>x!==name);render()};
-removeRecord=async function(ent,id){if(!confirm('Excluir este registro?'))return;const map={meetings:'meetings',actions:'action_plans',tasks:'tasks',requests:'sector_requests',docs:'documents'};const arr=ent==='docs'?data.docs:data[ent],old=arr.find(x=>x.id===id);if(!old)return;let paths=[];if(ent==='meetings'&&old.minutes)paths.push(old.minutes);if(ent==='actions')paths=(old.files||[]).map(x=>x.id);if(ent==='docs'&&old.fileId)paths.push(old.fileId);if(paths.length)await sb.storage.from('facilities-documents').remove(paths);const r=await sb.from(map[ent]).delete().eq('id',id);if(r.error){alert('Não foi possível excluir: '+r.error.message);return}if(ent==='docs')data.docs=data.docs.filter(x=>x.id!==id);else data[ent]=data[ent].filter(x=>x.id!==id);render()};
-submitForm=async function(e,ent,old){e.preventDefault();const form=e.currentTarget,fd=new FormData(form),obj=old?{...old}:{id:uid()};for(const [k,v] of fd.entries())if(!(v instanceof File))obj[k]=v;const cfg=configs[ent];for(const f of cfg.fields){const [k,,type]=f;if(type==='file'&&form.elements[k].files[0]){const a=await uploadFile(form.elements[k].files[0]);if(ent==='meetings'){obj.minutes=a.id;obj.minutesName=a.name}else{obj.fileId=a.id;obj.fileName=a.name}}if(type==='filemulti'&&form.elements[k].files.length){obj.files=obj.files||[];for(const file of form.elements[k].files)obj.files.push(await uploadFile(file))}}if(ent==='docs'&&!obj.fileId){alert('Anexe o arquivo do documento.');return}if(ent==='docs'){if(old)data.docs[data.docs.findIndex(x=>x.id===old.id)]=obj;else data.docs.unshift(obj)}else{if(old)data[ent][data[ent].findIndex(x=>x.id===old.id)]=obj;else data[ent].unshift(obj)}try{await syncAll();closeModal();render()}catch(err){alert('Erro ao salvar no banco: '+(err.message||''))}};
+removeRecord=async function(ent,id){
+  if(!confirm('Excluir este registro?'))return;
+  const map={meetings:'meetings',actions:'action_plans',tasks:'tasks',requests:'sector_requests',docs:'documents'};
+  const arr=ent==='docs'?data.docs:data[ent];
+  const old=arr.find(x=>x.id===id);
+  if(!old)return;
+  let paths=[];
+  if(ent==='meetings'&&old.minutes)paths.push(old.minutes);
+  if(ent==='actions')paths=(old.files||[]).map(x=>x.id);
+  if(ent==='docs'&&old.fileId)paths.push(old.fileId);
+  try{
+    for(const path of paths){
+      const {data:result,error}=await sb.functions.invoke('r2-files',{
+        body:{action:'delete',path}
+      });
+      if(error)throw error;
+      const response=await fetch(result.url,{method:'DELETE'});
+      if(!response.ok)throw new Error('Falha ao excluir arquivo do R2 ('+response.status+').');
+    }
+    const r=await sb.from(map[ent]).delete().eq('id',id);
+    if(r.error)throw r.error;
+    if(ent==='docs')data.docs=data.docs.filter(x=>x.id!==id);
+    else data[ent]=data[ent].filter(x=>x.id!==id);
+    render();
+  }catch(e){
+    alert('Não foi possível excluir o registro: '+(e.message||''));
+  }
+};submitForm=async function(e,ent,old){e.preventDefault();const form=e.currentTarget,fd=new FormData(form),obj=old?{...old}:{id:uid()};for(const [k,v] of fd.entries())if(!(v instanceof File))obj[k]=v;const cfg=configs[ent];for(const f of cfg.fields){const [k,,type]=f;if(type==='file'&&form.elements[k].files[0]){const a=await uploadFile(form.elements[k].files[0]);if(ent==='meetings'){obj.minutes=a.id;obj.minutesName=a.name}else{obj.fileId=a.id;obj.fileName=a.name}}if(type==='filemulti'&&form.elements[k].files.length){obj.files=obj.files||[];for(const file of form.elements[k].files)obj.files.push(await uploadFile(file))}}if(ent==='docs'&&!obj.fileId){alert('Anexe o arquivo do documento.');return}if(ent==='docs'){if(old)data.docs[data.docs.findIndex(x=>x.id===old.id)]=obj;else data.docs.unshift(obj)}else{if(old)data[ent][data[ent].findIndex(x=>x.id===old.id)]=obj;else data[ent].unshift(obj)}try{await syncAll();closeModal();render()}catch(err){alert('Erro ao salvar no banco: '+(err.message||''))}};
 
 window.addEventListener('load',boot);
 </script></body></html>
