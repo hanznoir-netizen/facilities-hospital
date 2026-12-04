@@ -55,7 +55,7 @@ async function appSession(user){
     document.body.classList.add('auth-ready');
     document.getElementById('userEmail').textContent=user.email||'';
     render();
-  }catch(e){await sb.auth.signOut();showAuth('Não consegui carregar o sistema: '+(e.message||'verifique a conexão e as permissões do Supabase.'))}
+  }catch(e){console.error('Erro ao validar acesso/carregar dados:',e);await sb.auth.signOut();showAuth('Não consegui carregar o sistema: '+(e.message||'verifique a conexão e as permissões do Supabase.'))}
 }
 async function loadRemote(){
   const names=['sectors','meetings','action_plans','tasks','sector_requests','documents','monthly_notes'];
@@ -79,7 +79,7 @@ async function loadRemote(){
 async function boot(){
   showAuth('');
   try{const r=await sb.auth.getSession();if(r.error)throw r.error;if(r.data.session)await appSession(r.data.session.user)}
-  catch(e){showAuth('Não consegui conectar ao Supabase: '+(e.message||'confira a configuração.'))}
+  catch(e){console.error('Erro ao iniciar sessão:',e);showAuth('Não consegui conectar ao Supabase: '+(e.message||'confira a configuração.'))}
 }
 document.getElementById('loginForm').addEventListener('submit',async e=>{
   e.preventDefault();const button=document.getElementById('loginSubmit');button.disabled=true;button.textContent='Entrando…';showAuth('');
